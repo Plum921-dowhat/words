@@ -2,12 +2,34 @@ import Link from "next/link";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { buildHeatmap, heatmapStart } from "@/lib/heatmap";
+import RecallHeatmap from "@/components/RecallHeatmap";
 
 export const dynamic = "force-dynamic";
 
 
 export default async function Home() {
   const session = await getServerSession(authOptions);
+  const userId = session?.user?.id;
+
+  // 热力图数据：近 16 周的背诵记录（按天去重单词）+ 全历史去重单词数
+  let reviewLogs: { createdAt: Date; wordId: string }[] = [];
+  let totalWords = 0;
+  if (userId) {
+    const [logs, total] = await Promise.all([
+      prisma.reviewLog.findMany({
+        where: { userId, createdAt: { gte: heatmapStart() } },
+        select: { createdAt: true, wordId: true },
+      }),
+      prisma.reviewLog
+        .groupBy({ by: ["wordId"], where: { userId } })
+        .then((rows) => rows.length),
+    ]);
+    reviewLogs = logs;
+    totalWords = total;
+  }
+  const heatmap = buildHeatmap(reviewLogs, totalWords);
+
   const [wordCount, articleCount] = await Promise.all([
     prisma.word.count(),
     prisma.article.count(),
@@ -29,6 +51,8 @@ export default async function Home() {
           <Link href="/learn" className="btn border border-white/40 hover:bg-white/10">开始背单词</Link>
         </div>
       </section>
+
+      <RecallHeatmap data={heatmap} loginHref={userId ? undefined : "/login"} />
 
       <section className="grid grid-cols-2 gap-4 sm:grid-cols-4">
         <Stat label="词库单词" value={wordCount} />
