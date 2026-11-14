@@ -30,7 +30,8 @@ COPY package.json package-lock.json ./
 COPY prisma ./prisma
 # better-sqlite3 为原生模块：alpine 下预编译二进制（musl）不可用时需回退源码编译，
 # 而 node:24-alpine 不自带编译工具链，此处显式安装
-RUN apk add --no-cache python3 make g++
+# apk 源切换为腾讯云镜像：部分网络段到官方 CDN（dl-cdn.alpinelinux.org）连接会长时间挂起
+RUN sed -i "s/dl-cdn.alpinelinux.org/mirrors.tencent.com/g" /etc/apk/repositories && apk add --no-cache python3 make g++
 RUN npm ci
 
 ########################### 生产构建 ###########################
@@ -72,7 +73,8 @@ ENV PORT=3000
 
 # libc6-compat：Next standalone 服务器在 Alpine 下的 glibc 兼容层；
 # openssl：Prisma 原生 query engine 依赖 libssl.so.3
-RUN apk add --no-cache libc6-compat openssl
+# apk 源切换为腾讯云镜像，原因同 deps 阶段
+RUN sed -i "s/dl-cdn.alpinelinux.org/mirrors.tencent.com/g" /etc/apk/repositories && apk add --no-cache libc6-compat openssl
 
 # standalone 自包含产物（含 server.js 与生产依赖）
 COPY --from=builder /app/.next/standalone ./
