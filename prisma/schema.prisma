@@ -5,6 +5,9 @@
 
 generator client {
   provider = "prisma-client-js"
+  // Alpine 容器内 Prisma 按 openssl 版本解析运行时（linux-musl-openssl-3.0.x），
+  // 与默认 native 目标不一致会导致 Query Engine 定位失败，两个目标都需生成
+  binaryTargets = ["native", "linux-musl-openssl-3.0.x"]
 }
 
 datasource db {
@@ -92,12 +95,14 @@ model WordbookWord {
 // ---- User-imported word libraries (独立的导入词库) ----
 model WordLibrary {
   id        String   @id @default(uuid())
-  userId    String   @map("user_id")
+  // 系统级词库 userId 为空：所有用户可见、不随任何账号删除而级联消失；
+  // 用户自建词库仍归属创建者
+  userId    String?  @map("user_id")
   title     String
   desc      String?
   level     String   @default("COMMON") // 难度/考试类型，沿用 ExamType
   createdAt DateTime @default(now())
-  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  user      User?    @relation(fields: [userId], references: [id], onDelete: Cascade)
   words     WordLibraryWord[]
 
   @@index([userId])

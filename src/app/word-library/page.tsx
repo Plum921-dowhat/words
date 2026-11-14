@@ -11,7 +11,16 @@ interface Library {
   desc: string | null;
   level: string;
   createdAt: string;
+  isSystem?: boolean;
   _count: { words: number };
+}
+
+interface ImportForm {
+  title: string;
+  level: string;
+  desc: string;
+  content: string;
+  asSystem: boolean;
 }
 
 const LEVEL_LABEL: Record<string, string> = {
@@ -20,20 +29,13 @@ const LEVEL_LABEL: Record<string, string> = {
 };
 const LEVELS = Object.keys(LEVEL_LABEL);
 
-interface ImportForm {
-  title: string;
-  level: string;
-  desc: string;
-  content: string;
-}
-
 export default function WordLibraryPage() {
   const { status } = useSession();
   const [libs, setLibs] = useState<Library[]>([]);
   const [loading, setLoading] = useState(true);
 
   const [showForm, setShowForm] = useState(false);
-  const [form, setForm] = useState<ImportForm>({ title: "", level: "COMMON", desc: "", content: "" });
+  const [form, setForm] = useState<ImportForm>({ title: "", level: "COMMON", desc: "", content: "", asSystem: false });
   const [submitting, setSubmitting] = useState(false);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [query, setQuery] = useState("");
@@ -53,7 +55,8 @@ export default function WordLibraryPage() {
       setMsg({ ok: true, text: "已删除词库" });
       await load();
     } else {
-      setMsg({ ok: false, text: "删除失败" });
+      const d = await res.json().catch(() => null);
+      setMsg({ ok: false, text: d?.error ?? "删除失败" });
     }
   }
 
@@ -113,8 +116,8 @@ export default function WordLibraryPage() {
       });
       const data = await res.json();
       if (res.ok) {
-        setMsg({ ok: true, text: `导入成功，共 ${data.count} 个单词` });
-        setForm({ title: "", level: "COMMON", desc: "", content: "" });
+        setMsg({ ok: true, text: `导入成功，共 ${data.count} 个单词${data.isSystem ? "（系统级，所有用户可见）" : ""}` });
+        setForm({ title: "", level: "COMMON", desc: "", content: "", asSystem: false });
         setShowForm(false);
         await load();
       } else {
@@ -133,7 +136,7 @@ export default function WordLibraryPage() {
   return (
     <div>
       <div className="mb-4 flex items-center justify-between">
-        <h1 className="text-2xl font-bold text-slate-800">我的单词库（{libs.length}）</h1>
+        <h1 className="text-2xl font-bold text-slate-800">单词库（{libs.length}）</h1>
         <button onClick={() => setShowForm((s) => !s)} className="btn-primary">
           {showForm ? "收起" : "＋ 导入词库"}
         </button>
@@ -197,6 +200,14 @@ export default function WordLibraryPage() {
             <input type="file" accept=".txt,.csv,.json" onChange={onFile} className="block text-sm" />
             <p className="mt-1 text-xs text-slate-400">JSON 文件将自动识别并预填名称/难度/简介，支持 <code>{"{title, level, desc, words:[...]}"}</code> 或纯单词数组。</p>
           </div>
+          <label className="flex items-center gap-2 text-sm text-slate-600">
+            <input
+              type="checkbox"
+              checked={form.asSystem}
+              onChange={(e) => setForm((f) => ({ ...f, asSystem: e.target.checked }))}
+            />
+            设为系统级词库（对所有用户可见，不归属个人账号；需管理员权限）
+          </label>
           <div className="flex items-center gap-3">
             <button type="submit" disabled={submitting} className="btn-primary">
               {submitting ? "导入中…" : "导入词库"}
@@ -210,7 +221,7 @@ export default function WordLibraryPage() {
 
       {libs.length === 0 && (
         <div className="card mt-4 text-center text-slate-500">
-          还没有导入的词库。点击右上角「＋ 导入词库」，粘贴单词清单或上传 .txt / .csv / .json 文件。
+          还没有可见的词库。点击右上角「＋ 导入词库」，粘贴单词清单或上传 .txt / .csv / .json 文件。
         </div>
       )}
       {libs.length > 0 && filtered.length === 0 && (
@@ -223,19 +234,26 @@ export default function WordLibraryPage() {
           <div key={l.id} className="card hover:border-brand-300 hover:shadow relative flex items-center justify-between gap-3">
             <Link href={`/word-library/${l.id}`} className="min-w-0 flex-1">
               <div className="flex items-center justify-between">
-                <span className="rounded bg-brand-50 px-2 py-0.5 text-xs text-brand-700">
-                  {LEVEL_LABEL[l.level] ?? l.level}
+                <span className="flex items-center gap-1">
+                  <span className="rounded bg-brand-50 px-2 py-0.5 text-xs text-brand-700">
+                    {LEVEL_LABEL[l.level] ?? l.level}
+                  </span>
+                  {l.isSystem && (
+                    <span className="rounded bg-slate-200 px-2 py-0.5 text-xs text-slate-600">系统级</span>
+                  )}
                 </span>
                 <span className="text-xs text-slate-400">{l._count.words} 词</span>
               </div>
               <h3 className="mt-2 font-semibold text-slate-800">{l.title}</h3>
               {l.desc && <p className="mt-1 text-xs text-slate-400">{l.desc}</p>}
             </Link>
-            <button
-              onClick={(e) => { e.preventDefault(); e.stopPropagation(); remove(l.id); }}
-              title="删除词库"
-              className="btn-ghost shrink-0 px-2 py-1 text-slate-400 hover:text-red-600"
-            >🗑</button>
+            {!l.isSystem && (
+              <button
+                onClick={(e) => { e.preventDefault(); e.stopPropagation(); remove(l.id); }}
+                title="删除词库"
+                className="btn-ghost shrink-0 px-2 py-1 text-slate-400 hover:text-red-600"
+              >🗑</button>
+            )}
           </div>
         ))}
         <Link key="roots" href={`/word-library/${ROOT_LIBRARY_ID}`} className="card hover:border-brand-300 hover:shadow">

@@ -35,12 +35,20 @@ export async function GET(
     },
   });
 
-  if (!lib || lib.userId !== userId) {
+  // 可见规则：系统级词库（userId 为空）对所有用户开放；自建词库仅所有者可见
+  if (!lib || (lib.userId !== null && lib.userId !== userId)) {
     return NextResponse.json({ error: "not found" }, { status: 404 });
   }
 
   return NextResponse.json({
-    library: { id: lib.id, title: lib.title, desc: lib.desc, level: lib.level, createdAt: lib.createdAt },
+    library: {
+      id: lib.id,
+      title: lib.title,
+      desc: lib.desc,
+      level: lib.level,
+      createdAt: lib.createdAt,
+      isSystem: lib.userId === null,
+    },
     words: lib.words.map((w) => w.word),
   });
 }
@@ -59,7 +67,7 @@ export async function POST(
     where: { id },
     include: { words: { select: { wordId: true } } },
   });
-  if (!lib || lib.userId !== userId) {
+  if (!lib || (lib.userId !== null && lib.userId !== userId)) {
     return NextResponse.json({ error: "not found" }, { status: 404 });
   }
 
@@ -79,8 +87,10 @@ export async function POST(
   return NextResponse.json({ ok: true, added: toAdd.length });
 }
 
-// DELETE: remove the library. The `WordLibraryWord` join rows are removed by
-// the cascade rule, but the underlying `Word` rows and any wordbook study
+// DELETE: remove the library. Only the owner may delete a personal library;
+// system-level libraries (userId is null) are backend resources and cannot be
+// deleted through this endpoint. The `WordLibraryWord` join rows are removed
+// by the cascade rule, but the underlying `Word` rows and any wordbook study
 // records are kept intact.
 export async function DELETE(
   _req: NextRequest,
@@ -91,7 +101,13 @@ export async function DELETE(
 
   const { id } = await params;
   const lib = await prisma.wordLibrary.findUnique({ where: { id } });
-  if (!lib || lib.userId !== session.user.id) {
+  if (!lib) {
+    return NextResponse.json({ error: "not found" }, { status: 404 });
+  }
+  if (lib.userId === null) {
+    return NextResponse.json({ error: "系统级词库不可删除" }, { status: 403 });
+  }
+  if (lib.userId !== session.user.id) {
     return NextResponse.json({ error: "not found" }, { status: 404 });
   }
   await prisma.wordLibrary.delete({ where: { id } });

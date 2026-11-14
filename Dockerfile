@@ -28,6 +28,9 @@ ENV DATABASE_URL="postgresql://evilwords:evilwords@postgres:5432/evilwords?schem
 # 先复制清单与 prisma schema，最大化利用构建缓存
 COPY package.json package-lock.json ./
 COPY prisma ./prisma
+# better-sqlite3 为原生模块：alpine 下预编译二进制（musl）不可用时需回退源码编译，
+# 而 node:24-alpine 不自带编译工具链，此处显式安装
+RUN apk add --no-cache python3 make g++
 RUN npm ci
 
 ########################### 生产构建 ###########################

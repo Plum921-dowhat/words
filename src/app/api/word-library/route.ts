@@ -16,13 +16,25 @@ const VALID_LEVELS: ExamType[] = [
   "COMMON", "CET4", "CET6", "KY", "TEM4", "TEM8", "IELTS", "TOEFL",
 ];
 
-// List the current user's imported word libraries (with word counts).
+// 允许创建系统级词库的用户邮箱（逗号分隔）；未配置时任何人都不能创建系统级词库
+function isLibraryAdmin(email?: string | null): boolean {
+  const admins = (process.env.ADMIN_EMAILS ?? "")
+    .split(",")
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean);
+  return !!email && admins.includes(email.toLowerCase());
+}
+
+// List word libraries visible to the current user:
+// system-level libraries (userId is null) plus the user's own imports.
 export async function GET() {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "unauthorized" }, { status: 401 });
 
   const libraries = await prisma.wordLibrary.findMany({
-    where: { userId: session.user.id },
+    where: {
+      OR: [{ userId: null }, { userId: session.user.id }],
+    },
     orderBy: { createdAt: "desc" },
     select: {
       id: true,
@@ -30,10 +42,13 @@ export async function GET() {
       desc: true,
       level: true,
       createdAt: true,
+      userId: true,
       _count: { select: { words: true } },
     },
   });
-  return NextResponse.json({ libraries });
+  return NextResponse.json({
+    libraries: libraries.map((l) => ({ ...l, isSystem: l.userId === null })),
+  });
 }
 
 // Import a word library from pasted text or an uploaded file's text content.
@@ -48,6 +63,7 @@ export async function POST(req: NextRequest) {
     level?: string;
     desc?: string;
     content: string;
+    asSystem?: boolean;
   };
 
   const raw = (b.content ?? "").trim();
@@ -121,9 +137,11 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "未能解析出任何有效单词" }, { status: 400 });
   }
 
+  // 仅管理员可将词库导入为系统级（所有用户可见，不归属个人）
+  const asSystem = !!b.asSystem && isLibraryAdmin(session.user.email ?? null);
   const library = await prisma.wordLibrary.create({
     data: {
-      userId: session.user.id,
+      userId: asSystem ? null : session.user.id,
       title,
       desc,
       level,
@@ -134,5 +152,5 @@ export async function POST(req: NextRequest) {
     select: { id: true },
   });
 
-  return NextResponse.json({ ok: true, libraryId: library.id, count: wordIds.length });
+  return NextResponse.json({ ok: true, libraryId: library.id, count: wordIds.length, isSystem: asSystem });
 }

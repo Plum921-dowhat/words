@@ -23,6 +23,7 @@ interface LibraryInfo {
   title: string;
   desc: string | null;
   level: string;
+  isSystem?: boolean;
 }
 
 const LEVEL_LABEL: Record<string, string> = {
@@ -155,7 +156,8 @@ export default function LibraryDetailPage() {
     if (res.ok) {
       router.push("/word-library");
     } else {
-      setMsg({ ok: false, text: "删除失败" });
+      const d = await res.json().catch(() => null);
+      setMsg({ ok: false, text: d?.error ?? "删除失败" });
     }
   }
 
@@ -169,13 +171,18 @@ export default function LibraryDetailPage() {
       <Link href="/word-library" className="text-sm text-brand-600">← 返回单词库</Link>
       <div className="mb-4 mt-2 flex items-center justify-between">
         <div>
-          <h1 className="text-2xl font-bold text-slate-800">{lib?.title}</h1>
+          <h1 className="text-2xl font-bold text-slate-800">
+            {lib?.title}
+            {lib?.isSystem && (
+              <span className="ml-2 rounded bg-slate-200 px-2 py-0.5 text-xs font-normal text-slate-600">系统级</span>
+            )}
+          </h1>
           <p className="mt-1 text-xs text-slate-400">
             {lib ? LEVEL_LABEL[lib.level] ?? lib.level : ""} · {isRoot ? `${rootItems.length} 词根词缀` : `${words.length} 词`}
             {lib?.desc ? ` · ${lib.desc}` : ""}
           </p>
         </div>
-        {!isRoot && (
+        {!isRoot && !lib?.isSystem && (
           <div className="flex items-center gap-2">
             <button onClick={addAll} disabled={adding} className="btn-primary">
               {adding ? "加入中…" : "全部加入生词本"}
