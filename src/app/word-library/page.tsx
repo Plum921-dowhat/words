@@ -4,6 +4,8 @@ import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useSession } from "next-auth/react";
 import { ROOT_LIBRARY_ID } from "@/lib/wordroot";
+import { WordFields } from "@/components/WordFields";
+import { useDebounced } from "@/lib/useSearch";
 
 interface Library {
   id: string;
@@ -13,6 +15,17 @@ interface Library {
   createdAt: string;
   isSystem?: boolean;
   _count: { words: number };
+}
+
+interface SearchWord {
+  id: string;
+  headword: string;
+  phoneticUk?: string | null;
+  phoneticUs?: string | null;
+  pos?: string | null;
+  definitionCn?: string | null;
+  examples?: string | null;
+  libraries: { id: string; title: string; isSystem: boolean }[];
 }
 
 interface ImportForm {
@@ -39,6 +52,36 @@ export default function WordLibraryPage() {
   const [submitting, setSubmitting] = useState(false);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [query, setQuery] = useState("");
+  const [wordQuery, setWordQuery] = useState("");
+  const [wordResults, setWordResults] = useState<SearchWord[] | null>(null);
+  const [wordSearching, setWordSearching] = useState(false);
+  const debouncedWordQuery = useDebounced(wordQuery, 250);
+
+  // 跨词库全局搜索：输入单词或释义片段，返回该词在全部可见词库中的收录情况
+  useEffect(() => {
+    const q = debouncedWordQuery.trim();
+    if (!q) {
+      setWordResults(null);
+      setWordSearching(false);
+      return;
+    }
+    let cancelled = false;
+    setWordSearching(true);
+    fetch(`/api/word-library/search?q=${encodeURIComponent(q)}`)
+      .then((r) => (r.ok ? r.json() : { results: [] }))
+      .then((d) => {
+        if (!cancelled) setWordResults(d.results ?? []);
+      })
+      .catch(() => {
+        if (!cancelled) setWordResults([]);
+      })
+      .finally(() => {
+        if (!cancelled) setWordSearching(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [debouncedWordQuery]);
 
   async function load() {
     const res = await fetch("/api/word-library");
@@ -141,6 +184,56 @@ export default function WordLibraryPage() {
           {showForm ? "收起" : "＋ 导入词库"}
         </button>
       </div>
+
+      <input
+        value={wordQuery}
+        onChange={(e) => setWordQuery(e.target.value)}
+        placeholder="🔍 跨词库搜索单词 / 释义（在全部词库中查找）…"
+        className="input mb-2 w-full"
+      />
+
+      {wordResults !== null && (
+        <div className="mb-6">
+          <p className="mb-2 text-xs text-slate-400">
+            {wordSearching
+              ? "搜索中…"
+              : `找到 ${wordResults.length} 个匹配词条（精确匹配优先，最多显示 30 条）`}
+          </p>
+          {!wordSearching && wordResults.length === 0 && (
+            <div className="card text-center text-sm text-slate-500">
+              未找到匹配「{wordQuery.trim()}」的词条。
+            </div>
+          )}
+          <div className="grid gap-3 sm:grid-cols-2">
+            {wordResults.map((w) => (
+              <div key={w.id} className="card card-flow">
+                <div className="flex items-center gap-2">
+                  <span className="text-lg font-semibold">{w.headword}</span>
+                  {w.phoneticUs && <span className="text-sm text-slate-400">/{w.phoneticUs}/</span>}
+                </div>
+                {w.definitionCn && <p className="mt-1 text-sm text-slate-600">{w.definitionCn}</p>}
+                <WordFields pos={w.pos} examples={w.examples} />
+                <div className="mt-2 flex flex-wrap items-center gap-1">
+                  <span className="text-xs text-slate-400">收录于：</span>
+                  {w.libraries.length === 0 && (
+                    <span className="text-xs text-slate-400">未收录于任何可见词库</span>
+                  )}
+                  {w.libraries.map((l) => (
+                    <Link
+                      key={l.id}
+                      href={`/word-library/${l.id}`}
+                      className="rounded bg-brand-50 px-2 py-0.5 text-xs text-brand-700 hover:bg-brand-100"
+                    >
+                      {l.title}
+                      {l.isSystem ? "" : "（个人）"}
+                    </Link>
+                  ))}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       <input
         value={query}

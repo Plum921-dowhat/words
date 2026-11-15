@@ -12,9 +12,12 @@ import { useDebounced, highlight } from "@/lib/useSearch";
 interface Word {
   id: string;
   headword: string;
+  phoneticUk?: string | null;
   phoneticUs?: string | null;
   pos?: string | null;
   definitionCn?: string | null;
+  definitionEn?: string | null;
+  difficulty?: number | null;
   examples?: string | null;
 }
 
@@ -24,7 +27,32 @@ interface LibraryInfo {
   desc: string | null;
   level: string;
   isSystem?: boolean;
+  canEdit?: boolean;
+  canPurge?: boolean;
 }
+
+// 编辑弹窗的表单字段；pos / examples 以 JSON 文本编辑
+interface EditForm {
+  headword: string;
+  phoneticUk: string;
+  phoneticUs: string;
+  definitionCn: string;
+  definitionEn: string;
+  difficulty: string;
+  pos: string;
+  examples: string;
+}
+
+const EMPTY_EDIT: EditForm = {
+  headword: "",
+  phoneticUk: "",
+  phoneticUs: "",
+  definitionCn: "",
+  definitionEn: "",
+  difficulty: "3",
+  pos: "",
+  examples: "",
+};
 
 const LEVEL_LABEL: Record<string, string> = {
   CET4: "四级", CET6: "六级", KY: "考研", COMMON: "通用",
@@ -46,8 +74,13 @@ export default function LibraryDetailPage() {
   const [addingId, setAddingId] = useState<string | null>(null);
   const [addedIds, setAddedIds] = useState<Set<string>>(new Set());
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [editing, setEditing] = useState<Word | null>(null);
+  const [editForm, setEditForm] = useState<EditForm>(EMPTY_EDIT);
+  const [saving, setSaving] = useState(false);
+  const [removingId, setRemovingId] = useState<string | null>(null);
 
   const isRoot = id === ROOT_LIBRARY_ID;
+  const canEditWords = !!lib?.canEdit && !isRoot;
   const debouncedRoot = useDebounced(rootQuery, 150);
   const debouncedWord = useDebounced(wordQuery, 150);
 
@@ -158,6 +191,112 @@ export default function LibraryDetailPage() {
     } else {
       const d = await res.json().catch(() => null);
       setMsg({ ok: false, text: d?.error ?? "删除失败" });
+    }
+  }
+
+  // 打开编辑弹窗，用当前单词内容预填表单
+  function openEdit(w: Word) {
+    setEditing(w);
+    setEditForm({
+      headword: w.headword ?? "",
+      phoneticUk: w.phoneticUk ?? "",
+      phoneticUs: w.phoneticUs ?? "",
+      definitionCn: w.definitionCn ?? "",
+      definitionEn: w.definitionEn ?? "",
+      difficulty: String(w.difficulty ?? 3),
+      pos: w.pos ?? "",
+      examples: w.examples ?? "",
+    });
+    setMsg(null);
+  }
+
+  async function saveEdit() {
+    if (!editing) return;
+    setSaving(true);
+    setMsg(null);
+    try {
+      const res = await fetch(`/api/word-library/${id}/words/${editing.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          headword: editForm.headword,
+          phoneticUk: editForm.phoneticUk,
+          phoneticUs: editForm.phoneticUs,
+          definitionCn: editForm.definitionCn,
+          definitionEn: editForm.definitionEn,
+          difficulty: Number(editForm.difficulty),
+          pos: editForm.pos,
+          examples: editForm.examples,
+        }),
+      });
+      const d = await res.json();
+      if (res.ok) {
+        setMsg({ ok: true, text: `已更新「${d.word.headword}」` });
+        setEditing(null);
+        await load();
+      } else {
+        setMsg({ ok: false, text: d.error ?? "保存失败" });
+      }
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  // 从词库移除单词：仅解除关联，Word 行保留在词典中，生词本学习记录不受影响
+  async function removeWord(w: Word) {
+    if (!confirm(`确定将「${w.headword}」从词库移除？单词本身保留在词典中，不影响生词本学习记录。`)) return;
+    setRemovingId(w.id);
+    setMsg(null);
+    try {
+      const res = await fetch(`/api/word-library/${id}/words/${w.id}`, { method: "DELETE" });
+      if (res.ok) {
+        setWords((prev) => prev.filter((x) => x.id !== w.id));
+        setMsg({ ok: true, text: `已移除「${w.headword}」` });
+      } else {
+        const d = await res.json().catch(() => null);
+        setMsg({ ok: false, text: d?.error ?? "移除失败" });
+      }
+    } finally {
+      setRemovingId(null);
+    }
+  }
+
+  // 彻底删除词条：物理删除 Word 行，所有词库收录与学习记录级联消失。
+  // 先拉取使用统计展示影响面，确认后执行。
+  async function purgeWord() {
+    if (!editing) return;
+    setMsg(null);
+    try {
+      const res = await fetch(`/api/words/${editing.id}/purge`);
+      if (!res.ok) {
+        const d = await res.json().catch(() => null);
+        setMsg({ ok: false, text: d?.error ?? "获取词条信息失败" });
+        return;
+      }
+      const { word, usage } = await res.json();
+      const lines = [
+        `被 ${usage.libraries} 个词库收录`,
+        `被 ${usage.wordbooks} 本词书收录`,
+        `${usage.userWordbook} 名用户的生词本中存在`,
+        `共 ${usage.reviewLogs} 条复习记录`,
+      ];
+      const ok = confirm(
+        `⚠️ 彻底删除「${word}」将把该词条从词典中物理删除且不可恢复：\n\n` +
+          lines.map((s) => `· ${s}`).join("\n") +
+          `\n\n所有关联数据将一并删除。确定继续？`
+      );
+      if (!ok) return;
+      const del = await fetch(`/api/words/${editing.id}/purge`, { method: "DELETE" });
+      if (del.ok) {
+        setMsg({ ok: true, text: `已彻底删除词条「${word}」` });
+        setEditing(null);
+        await load();
+      } else {
+        const d = await del.json().catch(() => null);
+        setMsg({ ok: false, text: d?.error ?? "删除失败" });
+      }
+    } finally {
+      // 无持久 loading 状态需要复位
     }
   }
 
@@ -348,6 +487,21 @@ export default function LibraryDetailPage() {
                                 >
                                   {addedIds.has(w.id) ? "✓ 已加入" : addingId === w.id ? "加入中…" : "＋ 生词本"}
                                 </button>
+                                {canEditWords && (
+                                  <>
+                                    <button onClick={() => openEdit(w)} className="btn-ghost px-2 py-1 text-slate-500" title="编辑单词">
+                                      ✏️ 编辑
+                                    </button>
+                                    <button
+                                      onClick={() => removeWord(w)}
+                                      disabled={removingId === w.id}
+                                      className="btn-ghost px-2 py-1 text-red-500"
+                                      title="从词库移除"
+                                    >
+                                      {removingId === w.id ? "移除中…" : "🗑 移除"}
+                                    </button>
+                                  </>
+                                )}
                               </div>
                             </div>
                           </div>
@@ -370,6 +524,113 @@ export default function LibraryDetailPage() {
             })()
           )}
         </>
+      )}
+
+      {editing && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+          <div className="card max-h-[90vh] w-full max-w-lg overflow-y-auto">
+            <div className="mb-3 flex items-center justify-between">
+              <h2 className="text-lg font-semibold text-slate-800">编辑单词</h2>
+              <button onClick={() => setEditing(null)} className="btn-ghost px-2 py-1 text-slate-400">✕</button>
+            </div>
+            <div className="space-y-3">
+              <div className="grid grid-cols-3 gap-2">
+                <div className="col-span-1">
+                  <label className="mb-1 block text-xs text-slate-500">单词</label>
+                  <input
+                    value={editForm.headword}
+                    onChange={(e) => setEditForm({ ...editForm, headword: e.target.value })}
+                    className="input w-full"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs text-slate-500">英式音标</label>
+                  <input
+                    value={editForm.phoneticUk}
+                    onChange={(e) => setEditForm({ ...editForm, phoneticUk: e.target.value })}
+                    className="input w-full"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs text-slate-500">美式音标</label>
+                  <input
+                    value={editForm.phoneticUs}
+                    onChange={(e) => setEditForm({ ...editForm, phoneticUs: e.target.value })}
+                    className="input w-full"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="mb-1 block text-xs text-slate-500">中文释义</label>
+                <input
+                  value={editForm.definitionCn}
+                  onChange={(e) => setEditForm({ ...editForm, definitionCn: e.target.value })}
+                  className="input w-full"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs text-slate-500">英文释义（可选）</label>
+                <input
+                  value={editForm.definitionEn}
+                  onChange={(e) => setEditForm({ ...editForm, definitionEn: e.target.value })}
+                  className="input w-full"
+                />
+              </div>
+              <div className="grid grid-cols-[1fr_6rem] gap-2">
+                <div>
+                  <label className="mb-1 block text-xs text-slate-500">
+                    {`词性释义（JSON 数组，每项形如 {"pos": "n.", "def": "释义"}）`}
+                  </label>
+                  <textarea
+                    value={editForm.pos}
+                    onChange={(e) => setEditForm({ ...editForm, pos: e.target.value })}
+                    rows={3}
+                    className="input w-full font-mono text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs text-slate-500">难度 (1~5)</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={5}
+                    value={editForm.difficulty}
+                    onChange={(e) => setEditForm({ ...editForm, difficulty: e.target.value })}
+                    className="input w-full"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="mb-1 block text-xs text-slate-500">
+                  {`例句（JSON 数组，每项形如 {"en": "…", "zh": "…"}）`}
+                </label>
+                <textarea
+                  value={editForm.examples}
+                  onChange={(e) => setEditForm({ ...editForm, examples: e.target.value })}
+                  rows={4}
+                  className="input w-full font-mono text-xs"
+                />
+              </div>
+              <p className="text-xs text-amber-600">
+                注意：单词数据为全局词典内容，修改会影响所有引用该词的词库与词书。
+              </p>
+              {lib?.canPurge && (
+                <div className="rounded border border-red-200 bg-red-50 p-3">
+                  <p className="text-xs text-red-600">危险操作：从词典中彻底删除该词条，所有词库收录与用户学习记录将级联删除且不可恢复。</p>
+                  <button onClick={purgeWord} className="btn-ghost mt-2 text-red-600 hover:bg-red-100">
+                    🗑 彻底删除词条
+                  </button>
+                </div>
+              )}
+              <div className="flex justify-end gap-2 pt-1">
+                <button onClick={() => setEditing(null)} className="btn-ghost">取消</button>
+                <button onClick={saveEdit} disabled={saving} className="btn-primary">
+                  {saving ? "保存中…" : "保存"}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

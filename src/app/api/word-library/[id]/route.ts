@@ -2,6 +2,16 @@ import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { isAdminEmail } from "@/lib/admin";
+
+// 编辑权限：系统级词库仅 ADMIN_EMAILS 成员可编辑，个人词库仅所有者可编辑
+function resolveEditPermission(
+  libUserId: string | null,
+  userId: string,
+  email?: string | null
+): boolean {
+  return libUserId === null ? isAdminEmail(email) : libUserId === userId;
+}
 
 // GET: library detail with its words.
 export async function GET(
@@ -27,6 +37,8 @@ export async function GET(
               phoneticUs: true,
               pos: true,
               definitionCn: true,
+              definitionEn: true,
+              difficulty: true,
               examples: true,
             },
           },
@@ -48,8 +60,11 @@ export async function GET(
       level: lib.level,
       createdAt: lib.createdAt,
       isSystem: lib.userId === null,
+      canEdit: resolveEditPermission(lib.userId, userId, session.user.email ?? null),
     },
     words: lib.words.map((w) => w.word),
+    // 彻底删除词条为管理员专属能力，前端据此显隐"彻底删除"入口
+    canPurge: isAdminEmail(session.user.email ?? null),
   });
 }
 

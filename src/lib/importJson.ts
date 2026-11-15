@@ -5,8 +5,12 @@
 
 import type { ExamType } from "@/lib/enums";
 
-export function normWord(s: string): string {
-  return s.trim().toLowerCase().replace(/[^a-z'-]/g, "");
+// 剥除非字母字符并转小写（保留连字符与撇号）。剥除后长度超过 25 的结果
+// 视为解析失败时整行内容被拼接而成的假词形（正常英文词形几乎不会达到该
+// 长度），返回 null 由调用方丢弃，避免脏数据进入词典。
+export function normWord(s: string): string | null {
+  const head = s.trim().toLowerCase().replace(/[^a-z'-]/g, "");
+  return head.length > 0 && head.length <= 25 ? head : null;
 }
 
 // Known part-of-speech tags, ordered longest-first so e.g. `adj.` is not
@@ -76,7 +80,10 @@ export function parseWordLine(line: string): WordInput | null {
     return out;
   }
 
-  // 3) Bare headword
+  // 3) Bare headword — 仅接受不含内部空白的单 token。带空格的行走到此处
+  // 说明音标未加方括号或格式无法识别，按解析失败丢弃，防止整行被剥除
+  // 空白后拼接成一个假词形写入词典。
+  if (/\s/.test(raw)) return null;
   const head = normWord(raw);
   if (!head) return null;
   return { headword: head };

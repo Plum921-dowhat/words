@@ -3,6 +3,7 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import type { ExamType } from "@/lib/enums";
+import { isAdminEmail } from "@/lib/admin";
 import {
   normalizeWordEntry,
   buildWordData,
@@ -15,15 +16,6 @@ import {
 const VALID_LEVELS: ExamType[] = [
   "COMMON", "CET4", "CET6", "KY", "TEM4", "TEM8", "IELTS", "TOEFL",
 ];
-
-// 允许创建系统级词库的用户邮箱（逗号分隔）；未配置时任何人都不能创建系统级词库
-function isLibraryAdmin(email?: string | null): boolean {
-  const admins = (process.env.ADMIN_EMAILS ?? "")
-    .split(",")
-    .map((s) => s.trim().toLowerCase())
-    .filter(Boolean);
-  return !!email && admins.includes(email.toLowerCase());
-}
 
 // List word libraries visible to the current user:
 // system-level libraries (userId is null) plus the user's own imports.
@@ -138,7 +130,7 @@ export async function POST(req: NextRequest) {
   }
 
   // 仅管理员可将词库导入为系统级（所有用户可见，不归属个人）
-  const asSystem = !!b.asSystem && isLibraryAdmin(session.user.email ?? null);
+  const asSystem = !!b.asSystem && isAdminEmail(session.user.email ?? null);
   const library = await prisma.wordLibrary.create({
     data: {
       userId: asSystem ? null : session.user.id,
