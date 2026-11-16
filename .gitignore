@@ -2,5 +2,6 @@ node_modules/
 .next/
 .env
 *.log
+backups/
 prisma/seed/raw/
 prisma/seed/failed.txt

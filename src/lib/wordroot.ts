@@ -21,9 +21,10 @@ export interface RootItem {
 
 let cache: RootDict | null = null;
 
-export async function loadWordRoots(): Promise<RootDict> {
+// signal 用于页面卸载或路由切换时中止未完成的请求（缓存命中时无需网络请求）
+export async function loadWordRoots(signal?: AbortSignal): Promise<RootDict> {
   if (cache) return cache;
-  const res = await fetch("/wordroot.json");
+  const res = await fetch("/wordroot.json", { signal });
   if (!res.ok) throw new Error("无法加载词根数据");
   cache = (await res.json()) as RootDict;
   return cache;

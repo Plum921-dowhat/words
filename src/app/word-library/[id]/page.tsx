@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { useSession } from "next-auth/react";
@@ -56,6 +56,12 @@ export default function LibraryDetailPage() {
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [editing, setEditing] = useState<Word | null>(null);
   const [removingId, setRemovingId] = useState<string | null>(null);
+  // 服务端分页状态：total 为当前过滤条件下的总数，words 仅保留已加载页的数据
+  const [total, setTotal] = useState(0);
+  const [page, setPage] = useState(1);
+  const [loadingWords, setLoadingWords] = useState(false);
+  // 词条请求失败状态：与"空结果"严格区分，避免把失败渲染成"暂无单词"
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const isRoot = id === ROOT_LIBRARY_ID;
   const canEditWords = !!lib?.canEdit && !isRoot;
@@ -64,22 +70,138 @@ export default function LibraryDetailPage() {
 
   const MAX_ROOT_RESULTS = 100;
   const WORD_PAGE = 100;
-  const [visibleWords, setVisibleWords] = useState(WORD_PAGE);
 
-  const wordFiltered = useMemo(() => {
-    const q = debouncedWord.trim().toLowerCase();
-    return q
-      ? words.filter(
-          (w) =>
-            (w.headword ?? "").toLowerCase().includes(q) ||
-            (w.definitionCn ?? "").toLowerCase().includes(q)
+  const abortRef = useRef<AbortController | null>(null);
+  // 请求序号守卫：即使请求未被成功中止，过期响应也不会覆盖最新状态
+  const reqSeqRef = useRef(0);
+
+  // 从服务端按页拉取词条；append=true 时追加（加载更多），否则整体替换（换页/换搜索词）。
+  // 每次请求前中止上一个未完成请求；响应必须通过序号校验才会修改状态。
+  // 错误处理区分三类：请求中止（静默）、HTTP 非 2xx（通用提示，不暴露服务器细节）、
+  // 网络异常 / JSON 解析失败（同样走通用提示）；替换模式失败清空列表，追加模式失败保留已加载数据。
+  async function fetchWords(p: number, q: string, append = false) {
+    abortRef.current?.abort();
+    const ac = new AbortController();
+    abortRef.current = ac;
+    const seq = ++reqSeqRef.current;
+    setLoadingWords(true);
+    setLoadError(null);
+    try {
+      const res = await fetch(
+        `/api/word-library/${id}?page=${p}&pageSize=${WORD_PAGE}&q=${encodeURIComponent(q)}`,
+        { signal: ac.signal }
+      );
+      const d = await res.json();
+      if (seq !== reqSeqRef.current) return; // 已有更新的请求，丢弃本响应
+      if (!res.ok) {
+        setLoadError("加载失败，请重试。");
+        if (!append) {
+          setWords([]);
+          setTotal(0);
+          setPage(1);
+        }
+        return;
+      }
+      if (!append) setLib(d.library);
+      setWords((prev) => (append ? [...prev, ...d.words] : d.words));
+      setTotal(d.total ?? 0);
+      setPage(d.page ?? 1);
+    } catch {
+      if (ac.signal.aborted) return; // 请求被下一个请求或组件卸载中止，静默处理
+      if (seq === reqSeqRef.current) {
+        // 网络错误或响应体不是合法 JSON，均归为网络异常提示
+        setLoadError("网络异常，请检查连接后重试。");
+        setWords([]);
+        setTotal(0);
+        setPage(1);
+      }
+    } finally {
+      if (seq === reqSeqRef.current) {
+        setLoadingWords(false);
+        setLoading(false);
+      }
+    }
+  }
+
+  // 删除词条（移除 / 彻底删除）后按已加载页范围重新拉取：
+  // OFFSET 分页在结果集位移后会漏词，因此刷新第 1..pagesLoaded 页再整体替换。
+  async function refetchLoadedPages(pagesLoaded: number, q: string) {
+    abortRef.current?.abort();
+    const ac = new AbortController();
+    abortRef.current = ac;
+    const seq = ++reqSeqRef.current;
+    setLoadingWords(true);
+    setLoadError(null);
+    try {
+      const pages = await Promise.all(
+        Array.from({ length: pagesLoaded }, (_, i) =>
+          fetch(
+            `/api/word-library/${id}?page=${i + 1}&pageSize=${WORD_PAGE}&q=${encodeURIComponent(q)}`,
+            { signal: ac.signal }
+          ).then(async (res) => {
+            const d = await res.json();
+            return res.ok ? d : null;
+          })
         )
-      : words;
-  }, [words, debouncedWord]);
+      );
+      if (seq !== reqSeqRef.current) return;
+      if (pages.some((d) => d === null || !Array.isArray(d.words))) {
+        // 任一页失败则不半更新：保留现有数据并提示重试（重试走删除入口外的重新拉取）
+        setLoadError("刷新失败，请重试。");
+        return;
+      }
+      setLib(pages[0].library);
+      setWords(pages.flatMap((d) => d.words));
+      setTotal(pages[0].total ?? 0);
+      setPage(pagesLoaded);
+    } catch {
+      if (ac.signal.aborted) return;
+      if (seq === reqSeqRef.current) setLoadError("网络异常，请检查连接后重试。");
+    } finally {
+      if (seq === reqSeqRef.current) setLoadingWords(false);
+    }
+  }
 
+  // 词根库数据加载：与 fetchWords 共用 abortRef / reqSeqRef 生命周期，
+  // 路由切换、登录态变化或组件卸载时旧请求失效，过期响应不修改任何状态。
+  async function loadRoots() {
+    abortRef.current?.abort();
+    const ac = new AbortController();
+    abortRef.current = ac;
+    const seq = ++reqSeqRef.current;
+    try {
+      const dict = await loadWordRoots(ac.signal);
+      if (seq !== reqSeqRef.current) return;
+      setLib({ id: ROOT_LIBRARY_ID, title: "词根词缀库", desc: "英文词根 / 词缀速查", level: "COMMON" });
+      setRootItems(toRootItems(dict));
+    } catch {
+      if (!ac.signal.aborted && seq === reqSeqRef.current) {
+        setMsg({ ok: false, text: "词根数据加载失败，请刷新重试。" });
+      }
+    } finally {
+      if (seq === reqSeqRef.current) setLoading(false);
+    }
+  }
+
+  // 词条列表由服务端分页返回：登录后或搜索词变化时重新拉取第一页。
+  // 清理函数中止未完成请求并递增序号，保证路由切换 / 登录态变化 / 组件卸载后旧响应全部失效。
   useEffect(() => {
-    setVisibleWords(WORD_PAGE);
-  }, [debouncedWord, words]);
+    if (status === "loading") return;
+    if (status !== "authenticated") {
+      abortRef.current?.abort();
+      reqSeqRef.current += 1;
+      setLoading(false);
+      return;
+    }
+    if (isRoot) loadRoots();
+    else fetchWords(1, debouncedWord.trim());
+    return () => {
+      abortRef.current?.abort();
+      reqSeqRef.current += 1;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [id, status, debouncedWord]);
+
   const rootFiltered = useMemo(() => {
     const q = debouncedRoot.trim().toLowerCase();
     if (q.length < 2) return rootItems; // 单字符不搜索，避免命中全量导致过载
@@ -102,30 +224,6 @@ export default function LibraryDetailPage() {
   const rootIsTooShort = debouncedRoot.trim().length === 1;
   // 单字符时不高亮，避免全量卡片被高亮成海量节点
   const rootHL = rootIsTooShort ? "" : debouncedRoot;
-
-  async function load() {
-    try {
-      if (isRoot) {
-        const dict = await loadWordRoots();
-        setLib({ id: ROOT_LIBRARY_ID, title: "词根词缀库", desc: "英文词根 / 词缀速查", level: "COMMON" });
-        setRootItems(toRootItems(dict));
-      } else {
-        const res = await fetch(`/api/word-library/${id}`);
-        if (res.ok) {
-          const d = await res.json();
-          setLib(d.library);
-          setWords(d.words ?? []);
-        }
-      }
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  useEffect(() => {
-    if (status === "authenticated") load();
-    else setLoading(false);
-  }, [id, status]);
 
   async function addAll() {
     setAdding(true);
@@ -172,7 +270,8 @@ export default function LibraryDetailPage() {
     }
   }
 
-  // 从词库移除单词：仅解除关联，Word 行保留在词典中，生词本学习记录不受影响
+  // 从词库移除单词：仅解除关联，Word 行保留在词典中，生词本学习记录不受影响。
+  // 移除会使后续 OFFSET 分页的基点前移，因此成功后按已加载页范围重新拉取，避免漏词。
   async function removeWord(w: Word) {
     if (!confirm(`确定将「${w.headword}」从词库移除？单词本身保留在词典中，不影响生词本学习记录。`)) return;
     setRemovingId(w.id);
@@ -180,7 +279,8 @@ export default function LibraryDetailPage() {
     try {
       const res = await fetch(`/api/word-library/${id}/words/${w.id}`, { method: "DELETE" });
       if (res.ok) {
-        setWords((prev) => prev.filter((x) => x.id !== w.id));
+        const pagesLoaded = Math.ceil(words.length / WORD_PAGE);
+        await refetchLoadedPages(pagesLoaded, debouncedWord.trim());
         setMsg({ ok: true, text: `已移除「${w.headword}」` });
       } else {
         const d = await res.json().catch(() => null);
@@ -208,7 +308,7 @@ export default function LibraryDetailPage() {
             )}
           </h1>
           <p className="mt-1 text-xs text-slate-400">
-            {lib ? LEVEL_LABEL[lib.level] ?? lib.level : ""} · {isRoot ? `${rootItems.length} 词根词缀` : `${words.length} 词`}
+            {lib ? LEVEL_LABEL[lib.level] ?? lib.level : ""} · {isRoot ? `${rootItems.length} 词根词缀` : `${total} 词`}
             {lib?.desc ? ` · ${lib.desc}` : ""}
           </p>
         </div>
@@ -343,22 +443,30 @@ export default function LibraryDetailPage() {
             placeholder="搜索单词 / 释义…"
             className="input mb-4 w-full"
           />
-          {words.length === 0 ? (
-            <div className="card text-center text-slate-500">该词库暂无单词。</div>
+          {loadError && (
+            <div className="card mb-3 text-center text-sm text-red-600">
+              {loadError}
+              <button
+                onClick={() => fetchWords(1, debouncedWord.trim())}
+                disabled={loadingWords}
+                className="btn-ghost ml-2"
+              >
+                重试
+              </button>
+            </div>
+          )}
+          {words.length === 0 && !loadingWords && !loadError ? (
+            <div className="card text-center text-slate-500">
+              {debouncedWord.trim() ? "未找到匹配单词。" : "该词库暂无单词。"}
+            </div>
           ) : (
-            (() => {
-              const sliced = wordFiltered.slice(0, visibleWords);
-              return (
-                <>
-                  <p className="mb-2 text-xs text-slate-400">
-                    已显示 {Math.min(visibleWords, wordFiltered.length)} / {wordFiltered.length} 个单词
-                  </p>
-                  {wordFiltered.length === 0 ? (
-                    <div className="card text-center text-slate-500">未找到匹配单词。</div>
-                  ) : (
-                    <>
-                      <div className="grid gap-3 sm:grid-cols-2">
-                        {sliced.map((w) => (
+            <>
+              <p className="mb-2 text-xs text-slate-400">
+                已显示 {words.length} / {total} 个单词
+                {loadingWords && <span className="ml-2">加载中…</span>}
+              </p>
+              <div className="grid gap-3 sm:grid-cols-2">
+                {words.map((w) => (
                           <div key={w.id} className="card card-flow">
                             <div className="flex items-start justify-between">
                               <div className="min-w-0">
@@ -402,22 +510,19 @@ export default function LibraryDetailPage() {
                             </div>
                           </div>
                         ))}
-                      </div>
-                      {visibleWords < wordFiltered.length && (
-                        <div className="mt-4 text-center">
-                          <button
-                            onClick={() => setVisibleWords((v) => v + WORD_PAGE)}
-                            className="btn-ghost"
-                          >
-                            加载更多（还剩 {wordFiltered.length - visibleWords} 个）
-                          </button>
-                        </div>
-                      )}
-                    </>
-                  )}
-                </>
-              );
-            })()
+              </div>
+              {words.length < total && (
+                <div className="mt-4 text-center">
+                  <button
+                    onClick={() => fetchWords(page + 1, debouncedWord.trim(), true)}
+                    disabled={loadingWords}
+                    className="btn-ghost"
+                  >
+                    {loadingWords ? "加载中…" : `加载更多（还剩 ${total - words.length} 个）`}
+                  </button>
+                </div>
+              )}
+            </>
           )}
         </>
       )}
@@ -444,9 +549,12 @@ export default function LibraryDetailPage() {
                 : `已保存「${editing.headword}」的个人例句`,
             });
           }}
-          onPurged={() => {
-            setWords((prev) => prev.filter((x) => x.id !== editing.id));
+          onPurged={async () => {
+            // 彻底删除同样使结果集位移，需按已加载页范围重新拉取
+            const pagesLoaded = Math.ceil(words.length / WORD_PAGE);
             setMsg({ ok: true, text: `已彻底删除词条「${editing.headword}」` });
+            setEditing(null);
+            await refetchLoadedPages(pagesLoaded, debouncedWord.trim());
           }}
           onClose={() => setEditing(null)}
         />
