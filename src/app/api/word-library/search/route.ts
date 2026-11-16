@@ -2,9 +2,11 @@ import { NextRequest, NextResponse } from "next/server";
 import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
+import { isAdminEmail } from "@/lib/admin";
 
 // 跨词库全局搜索单词：在词典（Word 表）中按词形或中文释义模糊匹配，
 // 并统计每个词被当前用户可见词库（系统级 + 自有）收录的情况。
+// 每个词库附 canEdit / canPurge 权限标记供前端直接展示编辑入口。
 // 返回结果按"精确匹配优先"排序，最多 30 条。
 
 const MAX_RESULTS = 30;
@@ -13,6 +15,7 @@ export async function GET(req: NextRequest) {
   const session = await getServerSession(authOptions);
   if (!session?.user?.id) return NextResponse.json({ error: "unauthorized" }, { status: 401 });
   const userId = session.user.id;
+  const isAdmin = isAdminEmail(session.user.email ?? null);
 
   const q = (req.nextUrl.searchParams.get("q") ?? "").trim().toLowerCase();
   if (!q) return NextResponse.json({ results: [] });
@@ -31,6 +34,8 @@ export async function GET(req: NextRequest) {
       phoneticUs: true,
       pos: true,
       definitionCn: true,
+      definitionEn: true,
+      difficulty: true,
       examples: true,
     },
     take: MAX_RESULTS,
@@ -58,13 +63,24 @@ export async function GET(req: NextRequest) {
       })
     : [];
 
-  const libMap = new Map<string, { id: string; title: string; isSystem: boolean }[]>();
+  interface LibRef {
+    id: string;
+    title: string;
+    isSystem: boolean;
+    canEdit: boolean;
+    canPurge: boolean;
+  }
+  const libMap = new Map<string, LibRef[]>();
   for (const m of memberships) {
+    const isSystem = m.library.userId === null;
+    const canEdit = isSystem ? isAdmin : m.library.userId === userId;
     const list = libMap.get(m.wordId) ?? [];
     list.push({
       id: m.library.id,
       title: m.library.title,
-      isSystem: m.library.userId === null,
+      isSystem,
+      canEdit,
+      canPurge: isSystem && isAdmin,
     });
     libMap.set(m.wordId, list);
   }

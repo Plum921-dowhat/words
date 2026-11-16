@@ -5,6 +5,8 @@ import Link from "next/link";
 import { useSession } from "next-auth/react";
 import { ROOT_LIBRARY_ID } from "@/lib/wordroot";
 import { WordFields } from "@/components/WordFields";
+import { WordEditDialog, type EditableWord } from "@/components/WordEditDialog";
+import { speak } from "@/lib/tts";
 import { useDebounced } from "@/lib/useSearch";
 
 interface Library {
@@ -17,6 +19,14 @@ interface Library {
   _count: { words: number };
 }
 
+interface SearchLib {
+  id: string;
+  title: string;
+  isSystem: boolean;
+  canEdit: boolean;
+  canPurge: boolean;
+}
+
 interface SearchWord {
   id: string;
   headword: string;
@@ -24,8 +34,10 @@ interface SearchWord {
   phoneticUs?: string | null;
   pos?: string | null;
   definitionCn?: string | null;
+  definitionEn?: string | null;
+  difficulty?: number | null;
   examples?: string | null;
-  libraries: { id: string; title: string; isSystem: boolean }[];
+  libraries: SearchLib[];
 }
 
 interface ImportForm {
@@ -56,6 +68,12 @@ export default function WordLibraryPage() {
   const [wordResults, setWordResults] = useState<SearchWord[] | null>(null);
   const [wordSearching, setWordSearching] = useState(false);
   const debouncedWordQuery = useDebounced(wordQuery, 250);
+
+  // 搜索结果卡片的操作状态：加入生词本 / 编辑 / 从词库移除
+  const [addedIds, setAddedIds] = useState<Set<string>>(new Set());
+  const [addingId, setAddingId] = useState<string | null>(null);
+  const [editing, setEditing] = useState<{ word: SearchWord; libId: string; canPurge: boolean } | null>(null);
+  const [removing, setRemoving] = useState<{ wordId: string; libId: string } | null>(null);
 
   // 跨词库全局搜索：输入单词或释义片段，返回该词在全部可见词库中的收录情况
   useEffect(() => {
@@ -101,6 +119,67 @@ export default function WordLibraryPage() {
       const d = await res.json().catch(() => null);
       setMsg({ ok: false, text: d?.error ?? "删除失败" });
     }
+  }
+
+  // ---- 搜索结果卡片的单词操作 ----
+
+  async function addOneToWordbook(w: SearchWord) {
+    setAddingId(w.id);
+    setMsg(null);
+    try {
+      const res = await fetch("/api/words/add", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ headword: w.headword }),
+      });
+      const d = await res.json();
+      if (res.ok) {
+        setAddedIds((prev) => new Set(prev).add(w.id));
+        setMsg({ ok: true, text: d.alreadyExisted ? "该词已在生词本中" : `已加入「${w.headword}」到生词本` });
+      } else {
+        setMsg({ ok: false, text: d.error ?? "操作失败" });
+      }
+    } finally {
+      setAddingId(null);
+    }
+  }
+
+  function openEditWord(w: SearchWord) {
+    const lib = w.libraries.find((l) => l.canEdit);
+    if (!lib) return;
+    setEditing({ word: w, libId: lib.id, canPurge: lib.canPurge });
+    setMsg(null);
+  }
+
+  async function removeFromLibrary(w: SearchWord, lib: SearchLib) {
+    if (!confirm(`确定将「${w.headword}」从「${lib.title}」移除？单词本身保留在词典中，不影响生词本学习记录。`)) return;
+    setRemoving({ wordId: w.id, libId: lib.id });
+    setMsg(null);
+    try {
+      const res = await fetch(`/api/word-library/${lib.id}/words/${w.id}`, { method: "DELETE" });
+      if (res.ok) {
+        setWordResults((prev) =>
+          prev?.map((x) =>
+            x.id === w.id ? { ...x, libraries: x.libraries.filter((l) => l.id !== lib.id) } : x
+          ) ?? prev
+        );
+        setMsg({ ok: true, text: `已将「${w.headword}」移出「${lib.title}」` });
+      } else {
+        const d = await res.json().catch(() => null);
+        setMsg({ ok: false, text: d?.error ?? "移除失败" });
+      }
+    } finally {
+      setRemoving(null);
+    }
+  }
+
+  // 编辑保存后同步更新搜索结果中的词条内容
+  function onEditSaved(updated: EditableWord) {
+    if (!editing) return;
+    setWordResults((prev) =>
+      prev?.map((x) => (x.id === updated.id ? { ...x, ...updated } : x)) ?? prev
+    );
+    setMsg({ ok: true, text: `已更新「${updated.headword}」` });
   }
 
   const filtered = useMemo(() => {
@@ -205,34 +284,82 @@ export default function WordLibraryPage() {
             </div>
           )}
           <div className="grid gap-3 sm:grid-cols-2">
-            {wordResults.map((w) => (
-              <div key={w.id} className="card card-flow">
-                <div className="flex items-center gap-2">
-                  <span className="text-lg font-semibold">{w.headword}</span>
-                  {w.phoneticUs && <span className="text-sm text-slate-400">/{w.phoneticUs}/</span>}
+            {wordResults.map((w) => {
+              const editableLib = w.libraries.find((l) => l.canEdit);
+              return (
+                <div key={w.id} className="card card-flow">
+                  <div className="flex items-start justify-between">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <span className="text-lg font-semibold">{w.headword}</span>
+                        {w.phoneticUs && <span className="text-sm text-slate-400">/{w.phoneticUs}/</span>}
+                      </div>
+                      {w.definitionCn && <p className="mt-1 text-sm text-slate-600">{w.definitionCn}</p>}
+                      <WordFields pos={w.pos} examples={w.examples} />
+                    </div>
+                    <div className="flex shrink-0 flex-col items-end gap-2">
+                      <button onClick={() => speak(w.headword)} className="btn-ghost px-2 py-1" title="发音">🔊</button>
+                      <button
+                        onClick={() => addOneToWordbook(w)}
+                        disabled={addingId === w.id || addedIds.has(w.id)}
+                        className={`btn-ghost px-2 py-1 ${addedIds.has(w.id) ? "text-emerald-600" : "text-brand-600"}`}
+                        title="加入生词本"
+                      >
+                        {addedIds.has(w.id) ? "✓ 已加入" : addingId === w.id ? "加入中…" : "＋ 生词本"}
+                      </button>
+                      {editableLib && (
+                        <button onClick={() => openEditWord(w)} className="btn-ghost px-2 py-1 text-slate-500" title="编辑单词">
+                          ✏️ 编辑
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <div className="mt-2 flex flex-wrap items-center gap-1">
+                    <span className="text-xs text-slate-400">收录于：</span>
+                    {w.libraries.length === 0 && (
+                      <span className="text-xs text-slate-400">未收录于任何可见词库</span>
+                    )}
+                    {w.libraries.map((l) => (
+                      <span
+                        key={l.id}
+                        className="inline-flex items-center gap-0.5 rounded bg-brand-50 text-xs text-brand-700"
+                      >
+                        <Link href={`/word-library/${l.id}`} className="px-2 py-0.5 hover:bg-brand-100 rounded">
+                          {l.title}
+                          {l.isSystem ? "" : "（个人）"}
+                        </Link>
+                        {l.canEdit && (
+                          <button
+                            onClick={() => removeFromLibrary(w, l)}
+                            disabled={removing?.wordId === w.id && removing.libId === l.id}
+                            title={`从「${l.title}」移除`}
+                            className="px-1 py-0.5 text-brand-400 hover:text-red-600"
+                          >
+                            ✕
+                          </button>
+                        )}
+                      </span>
+                    ))}
+                  </div>
                 </div>
-                {w.definitionCn && <p className="mt-1 text-sm text-slate-600">{w.definitionCn}</p>}
-                <WordFields pos={w.pos} examples={w.examples} />
-                <div className="mt-2 flex flex-wrap items-center gap-1">
-                  <span className="text-xs text-slate-400">收录于：</span>
-                  {w.libraries.length === 0 && (
-                    <span className="text-xs text-slate-400">未收录于任何可见词库</span>
-                  )}
-                  {w.libraries.map((l) => (
-                    <Link
-                      key={l.id}
-                      href={`/word-library/${l.id}`}
-                      className="rounded bg-brand-50 px-2 py-0.5 text-xs text-brand-700 hover:bg-brand-100"
-                    >
-                      {l.title}
-                      {l.isSystem ? "" : "（个人）"}
-                    </Link>
-                  ))}
-                </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </div>
+      )}
+
+      {editing && (
+        <WordEditDialog
+          word={editing.word}
+          libId={editing.libId}
+          canPurge={editing.canPurge}
+          onSaved={onEditSaved}
+          onPurged={() => {
+            setWordResults((prev) => prev?.filter((x) => x.id !== editing.word.id) ?? prev);
+            setMsg({ ok: true, text: `已彻底删除词条「${editing.word.headword}」` });
+          }}
+          onClose={() => setEditing(null)}
+        />
       )}
 
       <input
