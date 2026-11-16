@@ -52,6 +52,16 @@ export async function GET(
     return NextResponse.json({ error: "not found" }, { status: 404 });
   }
 
+  // 当前用户的例句个人覆盖，展示时优先于共享的系统例句
+  const wordIds = lib.words.map((w) => w.wordId);
+  const myOverrides = wordIds.length
+    ? await prisma.userWordExample.findMany({
+        where: { userId, wordId: { in: wordIds } },
+        select: { wordId: true, examples: true },
+      })
+    : [];
+  const overrideMap = new Map(myOverrides.map((o) => [o.wordId, o.examples]));
+
   return NextResponse.json({
     library: {
       id: lib.id,
@@ -62,7 +72,11 @@ export async function GET(
       isSystem: lib.userId === null,
       canEdit: resolveEditPermission(lib.userId, userId, session.user.email ?? null),
     },
-    words: lib.words.map((w) => w.word),
+    words: lib.words.map((w) => ({
+      ...w.word,
+      myExamples: overrideMap.get(w.wordId) ?? null,
+      hasCustomExample: overrideMap.has(w.wordId),
+    })),
     // 彻底删除词条为管理员专属能力，前端据此显隐"彻底删除"入口
     canPurge: isAdminEmail(session.user.email ?? null),
   });

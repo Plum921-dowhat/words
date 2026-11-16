@@ -17,16 +17,23 @@ export interface EditableWord {
   definitionCn?: string | null;
   definitionEn?: string | null;
   difficulty?: number | null;
-  examples?: string | null;
+  examples?: string | null;       // 生效例句（个人覆盖优先于系统例句），用于展示
+  systemExamples?: string | null; // 共享的系统例句，"恢复默认"时回退展示
+  myExamples?: string | null;     // 个人覆盖例句的存储格式（保存成功后回传给调用方）
+  hasCustomExample?: boolean;     // 当前用户是否已自定义例句
 }
 
 // 词库内单词的编辑弹窗（词库详情页与跨词库搜索结果共用）。
 // pos / examples 以无格式普通文本编辑：词性每行一条（"n. 释义"），
 // 例句每行一条（"英文 | 中文"）；直接粘贴 JSON 数组同样兼容。
-// 保存时统一转为 JSON 字符串存储，修改作用于全局共享的 Word 行。
+// 权限分两档：
+// - canEdit=true（管理员 / 个人词库所有者）：修改作用于全局共享的 Word 行；
+// - canEdit=false（普通用户）：仅例句可编辑，保存为个人覆盖（UserWordExample），
+//   仅对本人生效，其他用户看到的仍是系统例句。
 export function WordEditDialog({
   word,
   libId,
+  canEdit,
   canPurge,
   onSaved,
   onPurged,
@@ -34,8 +41,9 @@ export function WordEditDialog({
 }: {
   word: EditableWord;
   libId: string;
+  canEdit: boolean;
   canPurge: boolean;
-  onSaved?: (w: EditableWord) => void;
+  onSaved?: (w: Partial<EditableWord>) => void;
   onPurged?: () => void;
   onClose: () => void;
 }) {
@@ -49,6 +57,7 @@ export function WordEditDialog({
     pos: posStorageToPlain(word.pos),
     examples: examplesStorageToPlain(word.examples),
   });
+  const [hasCustom, setHasCustom] = useState(Boolean(word.hasCustomExample));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -56,26 +65,63 @@ export function WordEditDialog({
     setSaving(true);
     setError(null);
     try {
-      const res = await fetch(`/api/word-library/${libId}/words/${word.id}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          headword: form.headword,
-          phoneticUk: form.phoneticUk,
-          phoneticUs: form.phoneticUs,
-          definitionCn: form.definitionCn,
-          definitionEn: form.definitionEn,
-          difficulty: Number(form.difficulty),
-          pos: posPlainToStorage(form.pos),
-          examples: examplesPlainToStorage(form.examples),
-        }),
-      });
-      const d = await res.json();
+      if (canEdit) {
+        const res = await fetch(`/api/word-library/${libId}/words/${word.id}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            headword: form.headword,
+            phoneticUk: form.phoneticUk,
+            phoneticUs: form.phoneticUs,
+            definitionCn: form.definitionCn,
+            definitionEn: form.definitionEn,
+            difficulty: Number(form.difficulty),
+            pos: posPlainToStorage(form.pos),
+            examples: examplesPlainToStorage(form.examples),
+          }),
+        });
+        const d = await res.json();
+        if (res.ok) {
+          onSaved?.(d.word);
+          onClose();
+        } else {
+          setError(d.error ?? "保存失败");
+        }
+      } else {
+        // 普通用户：仅保存个人例句覆盖
+        const res = await fetch(`/api/words/${word.id}/example`, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ examples: form.examples }),
+        });
+        const d = await res.json();
+        if (res.ok) {
+          setHasCustom(Boolean(d.hasCustomExample));
+          onSaved?.({ myExamples: d.examples, hasCustomExample: Boolean(d.hasCustomExample) });
+          onClose();
+        } else {
+          setError(d.error ?? "保存失败");
+        }
+      }
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  // 清除个人例句覆盖，恢复展示共享的系统例句
+  async function resetExamples() {
+    setSaving(true);
+    setError(null);
+    try {
+      const res = await fetch(`/api/words/${word.id}/example`, { method: "DELETE" });
       if (res.ok) {
-        onSaved?.(d.word);
+        setHasCustom(false);
+        setForm({ ...form, examples: examplesStorageToPlain(word.systemExamples) });
+        onSaved?.({ myExamples: null, hasCustomExample: false });
         onClose();
       } else {
-        setError(d.error ?? "保存失败");
+        const d = await res.json().catch(() => null);
+        setError(d?.error ?? "恢复默认失败");
       }
     } finally {
       setSaving(false);
@@ -123,7 +169,9 @@ export function WordEditDialog({
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
       <div className="card max-h-[90vh] w-full max-w-lg overflow-y-auto">
         <div className="mb-3 flex items-center justify-between">
-          <h2 className="text-lg font-semibold text-slate-800">编辑单词</h2>
+          <h2 className="text-lg font-semibold text-slate-800">
+            {canEdit ? "编辑单词" : "自定义例句"}
+          </h2>
           <button onClick={onClose} className="btn-ghost px-2 py-1 text-slate-400">✕</button>
         </div>
         <div className="space-y-3">
@@ -133,6 +181,7 @@ export function WordEditDialog({
               <input
                 value={form.headword}
                 onChange={(e) => setForm({ ...form, headword: e.target.value })}
+                disabled={!canEdit}
                 className="input w-full"
               />
             </div>
@@ -141,6 +190,7 @@ export function WordEditDialog({
               <input
                 value={form.phoneticUk}
                 onChange={(e) => setForm({ ...form, phoneticUk: e.target.value })}
+                disabled={!canEdit}
                 className="input w-full"
               />
             </div>
@@ -149,6 +199,7 @@ export function WordEditDialog({
               <input
                 value={form.phoneticUs}
                 onChange={(e) => setForm({ ...form, phoneticUs: e.target.value })}
+                disabled={!canEdit}
                 className="input w-full"
               />
             </div>
@@ -158,6 +209,7 @@ export function WordEditDialog({
             <input
               value={form.definitionCn}
               onChange={(e) => setForm({ ...form, definitionCn: e.target.value })}
+              disabled={!canEdit}
               className="input w-full"
             />
           </div>
@@ -166,6 +218,7 @@ export function WordEditDialog({
             <input
               value={form.definitionEn}
               onChange={(e) => setForm({ ...form, definitionEn: e.target.value })}
+              disabled={!canEdit}
               className="input w-full"
             />
           </div>
@@ -178,6 +231,7 @@ export function WordEditDialog({
                 value={form.pos}
                 onChange={(e) => setForm({ ...form, pos: e.target.value })}
                 rows={3}
+                disabled={!canEdit}
                 className="input w-full text-sm"
                 placeholder={"n. 苹果\nv. 种植"}
               />
@@ -190,14 +244,22 @@ export function WordEditDialog({
                 max={5}
                 value={form.difficulty}
                 onChange={(e) => setForm({ ...form, difficulty: e.target.value })}
+                disabled={!canEdit}
                 className="input w-full"
               />
             </div>
           </div>
           <div>
-            <label className="mb-1 block text-xs text-slate-500">
-              例句（每行一条，<code>英文 | 中文翻译</code>；中文可省略）
-            </label>
+            <div className="flex items-center justify-between">
+              <label className="mb-1 block text-xs text-slate-500">
+                例句（每行一条，<code>英文 | 中文翻译</code>；中文可省略）
+              </label>
+              {hasCustom && (
+                <span className="mb-1 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] text-amber-700">
+                  已自定义（仅本人可见）
+                </span>
+              )}
+            </div>
             <textarea
               value={form.examples}
               onChange={(e) => setForm({ ...form, examples: e.target.value })}
@@ -206,9 +268,15 @@ export function WordEditDialog({
               placeholder={"An apple a day keeps the doctor away. | 一天一苹果，医生远离我。\nThis is a plain sentence without translation."}
             />
           </div>
-          <p className="text-xs text-amber-600">
-            注意：单词数据为全局词典内容，修改会影响所有引用该词的词库与词书。
-          </p>
+          {canEdit ? (
+            <p className="text-xs text-amber-600">
+              注意：单词数据为全局词典内容，修改会影响所有引用该词的词库与词书。
+            </p>
+          ) : (
+            <p className="text-xs text-slate-500">
+              仅例句可修改，且只对本人生效；其他用户仍看到系统例句。清空例句保存即恢复系统默认。
+            </p>
+          )}
           {error && <p className="text-sm text-red-600">{error}</p>}
           {canPurge && (
             <div className="rounded border border-red-200 bg-red-50 p-3">
@@ -219,6 +287,11 @@ export function WordEditDialog({
             </div>
           )}
           <div className="flex justify-end gap-2 pt-1">
+            {hasCustom && !canEdit && (
+              <button onClick={resetExamples} disabled={saving} className="btn-ghost mr-auto">
+                恢复系统默认
+              </button>
+            )}
             <button onClick={onClose} className="btn-ghost">取消</button>
             <button onClick={save} disabled={saving} className="btn-primary">
               {saving ? "保存中…" : "保存"}

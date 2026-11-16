@@ -7,6 +7,8 @@ import { isAdminEmail } from "@/lib/admin";
 // 跨词库全局搜索单词：在词典（Word 表）中按词形或中文释义模糊匹配，
 // 并统计每个词被当前用户可见词库（系统级 + 自有）收录的情况。
 // 每个词库附 canEdit / canPurge 权限标记供前端直接展示编辑入口。
+// 例句展示支持个人覆盖：myExamples 为当前用户的自定义例句（覆盖行），
+// 为空时前端回退展示共享的 examples 字段；hasCustomExample 标记是否已自定义。
 // 返回结果按"精确匹配优先"排序，最多 30 条。
 
 const MAX_RESULTS = 30;
@@ -63,6 +65,15 @@ export async function GET(req: NextRequest) {
       })
     : [];
 
+  // 当前用户的例句个人覆盖，展示时优先于共享的系统例句
+  const myOverrides = ids.length
+    ? await prisma.userWordExample.findMany({
+        where: { userId, wordId: { in: ids } },
+        select: { wordId: true, examples: true },
+      })
+    : [];
+  const overrideMap = new Map(myOverrides.map((o) => [o.wordId, o.examples]));
+
   interface LibRef {
     id: string;
     title: string;
@@ -86,6 +97,14 @@ export async function GET(req: NextRequest) {
   }
 
   return NextResponse.json({
-    results: words.map((w) => ({ ...w, libraries: libMap.get(w.id) ?? [] })),
+    results: words.map((w) => {
+      const myExamples = overrideMap.get(w.id) ?? null;
+      return {
+        ...w,
+        myExamples,
+        hasCustomExample: myExamples !== null,
+        libraries: libMap.get(w.id) ?? [],
+      };
+    }),
   });
 }

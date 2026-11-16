@@ -19,7 +19,9 @@ interface Word {
   definitionCn?: string | null;
   definitionEn?: string | null;
   difficulty?: number | null;
-  examples?: string | null;
+  examples?: string | null;       // 共享的系统例句
+  myExamples?: string | null;     // 当前用户的个人覆盖例句（仅本人生效）
+  hasCustomExample?: boolean;
 }
 
 interface LibraryInfo {
@@ -365,7 +367,10 @@ export default function LibraryDetailPage() {
                                   {w.phoneticUs && <span className="text-sm text-slate-400">/{w.phoneticUs}/</span>}
                                 </div>
                                 {w.definitionCn && <p className="mt-1 text-sm text-slate-600">{highlight(w.definitionCn, debouncedWord)}</p>}
-                                <WordFields pos={w.pos} examples={w.examples} />
+                                <WordFields pos={w.pos} examples={w.myExamples ?? w.examples} />
+                                {w.hasCustomExample && (
+                                  <p className="mt-1 text-[11px] text-amber-600">已显示你的自定义例句</p>
+                                )}
                               </div>
                               <div className="flex shrink-0 flex-col items-end gap-2">
                                 <button onClick={() => speak(w.headword)} className="btn-ghost px-2 py-1">🔊</button>
@@ -376,20 +381,22 @@ export default function LibraryDetailPage() {
                                 >
                                   {addedIds.has(w.id) ? "✓ 已加入" : addingId === w.id ? "加入中…" : "＋ 生词本"}
                                 </button>
+                                <button
+                                  onClick={() => setEditing(w)}
+                                  className="btn-ghost px-2 py-1 text-slate-500"
+                                  title={canEditWords ? "编辑单词" : "自定义例句"}
+                                >
+                                  ✏️ {canEditWords ? "编辑" : "例句"}
+                                </button>
                                 {canEditWords && (
-                                  <>
-                                    <button onClick={() => setEditing(w)} className="btn-ghost px-2 py-1 text-slate-500" title="编辑单词">
-                                      ✏️ 编辑
-                                    </button>
-                                    <button
-                                      onClick={() => removeWord(w)}
-                                      disabled={removingId === w.id}
-                                      className="btn-ghost px-2 py-1 text-red-500"
-                                      title="从词库移除"
-                                    >
-                                      {removingId === w.id ? "移除中…" : "🗑 移除"}
-                                    </button>
-                                  </>
+                                  <button
+                                    onClick={() => removeWord(w)}
+                                    disabled={removingId === w.id}
+                                    className="btn-ghost px-2 py-1 text-red-500"
+                                    title="从词库移除"
+                                  >
+                                    {removingId === w.id ? "移除中…" : "🗑 移除"}
+                                  </button>
                                 )}
                               </div>
                             </div>
@@ -417,14 +424,25 @@ export default function LibraryDetailPage() {
 
       {editing && (
         <WordEditDialog
-          word={editing}
+          word={{
+            ...editing,
+            examples: editing.myExamples ?? editing.examples,
+            systemExamples: editing.examples,
+            hasCustomExample: editing.hasCustomExample,
+          }}
           libId={id}
+          canEdit={canEditWords}
           canPurge={!!lib?.canPurge}
           onSaved={(updated) => {
             setWords((prev) =>
-              prev.map((x) => (x.id === updated.id ? { ...x, ...updated } : x))
+              prev.map((x) => (x.id === editing.id ? { ...x, ...updated } : x))
             );
-            setMsg({ ok: true, text: `已更新「${updated.headword}」` });
+            setMsg({
+              ok: true,
+              text: updated.headword
+                ? `已更新「${updated.headword}」`
+                : `已保存「${editing.headword}」的个人例句`,
+            });
           }}
           onPurged={() => {
             setWords((prev) => prev.filter((x) => x.id !== editing.id));

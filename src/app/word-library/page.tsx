@@ -36,7 +36,9 @@ interface SearchWord {
   definitionCn?: string | null;
   definitionEn?: string | null;
   difficulty?: number | null;
-  examples?: string | null;
+  examples?: string | null;       // 共享的系统例句
+  myExamples?: string | null;     // 当前用户的个人覆盖例句（仅本人生效）
+  hasCustomExample?: boolean;
   libraries: SearchLib[];
 }
 
@@ -72,7 +74,9 @@ export default function WordLibraryPage() {
   // 搜索结果卡片的操作状态：加入生词本 / 编辑 / 从词库移除
   const [addedIds, setAddedIds] = useState<Set<string>>(new Set());
   const [addingId, setAddingId] = useState<string | null>(null);
-  const [editing, setEditing] = useState<{ word: SearchWord; libId: string; canPurge: boolean } | null>(null);
+  const [editing, setEditing] = useState<{
+    word: SearchWord; libId: string; canEdit: boolean; canPurge: boolean;
+  } | null>(null);
   const [removing, setRemoving] = useState<{ wordId: string; libId: string } | null>(null);
 
   // 跨词库全局搜索：输入单词或释义片段，返回该词在全部可见词库中的收录情况
@@ -145,9 +149,16 @@ export default function WordLibraryPage() {
   }
 
   function openEditWord(w: SearchWord) {
-    const lib = w.libraries.find((l) => l.canEdit);
-    if (!lib) return;
-    setEditing({ word: w, libId: lib.id, canPurge: lib.canPurge });
+    // 全局编辑权（管理员 / 个人词库所有者）走 PATCH；普通用户仅自定义例句。
+    // libId 仅全局编辑时用于鉴权，无词库收录时普通用户仍可自定义例句。
+    const editableLib = w.libraries.find((l) => l.canEdit);
+    const lib = editableLib ?? w.libraries[0] ?? null;
+    setEditing({
+      word: w,
+      libId: lib?.id ?? "",
+      canEdit: Boolean(editableLib),
+      canPurge: Boolean(editableLib?.canPurge),
+    });
     setMsg(null);
   }
 
@@ -173,13 +184,19 @@ export default function WordLibraryPage() {
     }
   }
 
-  // 编辑保存后同步更新搜索结果中的词条内容
-  function onEditSaved(updated: EditableWord) {
+  // 编辑保存后同步更新搜索结果中的词条内容：
+  // 全局编辑返回完整词条；个人例句覆盖仅更新 myExamples / hasCustomExample。
+  function onEditSaved(updated: Partial<EditableWord>) {
     if (!editing) return;
     setWordResults((prev) =>
-      prev?.map((x) => (x.id === updated.id ? { ...x, ...updated } : x)) ?? prev
+      prev?.map((x) => (x.id === editing.word.id ? { ...x, ...updated } : x)) ?? prev
     );
-    setMsg({ ok: true, text: `已更新「${updated.headword}」` });
+    setMsg({
+      ok: true,
+      text: editing.canEdit
+        ? `已更新「${editing.word.headword}」`
+        : `已保存「${editing.word.headword}」的个人例句`,
+    });
   }
 
   const filtered = useMemo(() => {
@@ -286,6 +303,7 @@ export default function WordLibraryPage() {
           <div className="grid gap-3 sm:grid-cols-2">
             {wordResults.map((w) => {
               const editableLib = w.libraries.find((l) => l.canEdit);
+              const effectiveExamples = w.myExamples ?? w.examples;
               return (
                 <div key={w.id} className="card card-flow">
                   <div className="flex items-start justify-between">
@@ -295,7 +313,10 @@ export default function WordLibraryPage() {
                         {w.phoneticUs && <span className="text-sm text-slate-400">/{w.phoneticUs}/</span>}
                       </div>
                       {w.definitionCn && <p className="mt-1 text-sm text-slate-600">{w.definitionCn}</p>}
-                      <WordFields pos={w.pos} examples={w.examples} />
+                      <WordFields pos={w.pos} examples={effectiveExamples} />
+                      {w.hasCustomExample && (
+                        <p className="mt-1 text-[11px] text-amber-600">已显示你的自定义例句</p>
+                      )}
                     </div>
                     <div className="flex shrink-0 flex-col items-end gap-2">
                       <button onClick={() => speak(w.headword)} className="btn-ghost px-2 py-1" title="发音">🔊</button>
@@ -307,11 +328,13 @@ export default function WordLibraryPage() {
                       >
                         {addedIds.has(w.id) ? "✓ 已加入" : addingId === w.id ? "加入中…" : "＋ 生词本"}
                       </button>
-                      {editableLib && (
-                        <button onClick={() => openEditWord(w)} className="btn-ghost px-2 py-1 text-slate-500" title="编辑单词">
-                          ✏️ 编辑
-                        </button>
-                      )}
+                      <button
+                        onClick={() => openEditWord(w)}
+                        className="btn-ghost px-2 py-1 text-slate-500"
+                        title={editableLib ? "编辑单词" : "自定义例句"}
+                      >
+                        ✏️ {editableLib ? "编辑" : "例句"}
+                      </button>
                     </div>
                   </div>
                   <div className="mt-2 flex flex-wrap items-center gap-1">
@@ -350,8 +373,14 @@ export default function WordLibraryPage() {
 
       {editing && (
         <WordEditDialog
-          word={editing.word}
+          word={{
+            ...editing.word,
+            examples: editing.word.myExamples ?? editing.word.examples,
+            systemExamples: editing.word.examples,
+            hasCustomExample: editing.word.hasCustomExample,
+          }}
           libId={editing.libId}
+          canEdit={editing.canEdit}
           canPurge={editing.canPurge}
           onSaved={onEditSaved}
           onPurged={() => {

@@ -19,7 +19,7 @@
     "@prisma/client": "^5.18.0",
     "@tanstack/react-query": "^5.51.0",
     "bcryptjs": "^2.4.3",
-    "next": "16.2.12",
+    "next": "^16.4.6",
     "next-auth": "^4.24.7",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",

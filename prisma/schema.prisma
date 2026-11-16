@@ -30,6 +30,7 @@ model User {
   articleWords       UserArticleWord[]
   wordLibraries      WordLibrary[]
   stats              UserStats?
+  wordExamples       UserWordExample[]
 }
 
 // ---- Dictionary ----
@@ -54,6 +55,7 @@ model Word {
   userArticle   UserArticleWord[]
   libraryWords  WordLibraryWord[]
   reviewLogs    ReviewLog[]
+  userExamples  UserWordExample[]
 }
 
 // Many-to-many: a word can belong to multiple exams
@@ -117,6 +119,23 @@ model WordLibraryWord {
 
   @@id([libraryId, wordId])
   @@index([libraryId])
+}
+
+// Per-user example override for a dictionary word. When present, the UI
+// shows this user's own examples instead of the shared ones; regular users
+// never modify the shared `Word.examples` row, so other users are unaffected.
+model UserWordExample {
+  id        String   @id @default(uuid())
+  userId    String   @map("user_id")
+  wordId    String   @map("word_id")
+  examples  String   // JSON string: [{en, zh}]，与 Word.examples 同格式
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  word      Word     @relation(fields: [wordId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, wordId])
+  @@index([wordId])
 }
 
 // ---- User learning state (SRS core) ----
