@@ -5,3 +5,10 @@ node_modules/
 backups/
 prisma/seed/raw/
 prisma/seed/failed.txt
+
+# TypeScript 增量构建缓存（tsconfig.json 中 incremental: true 时持续再生）
+*.tsbuildinfo
+
+# 本地数据库文件：当前使用 PostgreSQL，SQLite 文件仅为历史遗留，不应入库
+prisma/dev.db
+prisma/*.db

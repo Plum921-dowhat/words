@@ -14,29 +14,35 @@
 - **学习统计**：累计学习量、已掌握数、今日复习数、连续打卡天数等。
 ---
 
-## 快速开始（本地，SQLite）
+## 快速开始（本地，PostgreSQL）
 
-项目默认以文件型 SQLite 数据库运行，零外部依赖。
+数据库使用 PostgreSQL，通过 `docker-compose.yml` 提供的 `postgres` 服务运行（宿主侧映射 `5433` 端口）。
 
-1. **安装依赖**（会自动触发 `postinstall` 执行 `prisma generate`）：
+1. **启动数据库容器**：
+
+   ```bash
+   docker compose up -d postgres
+   ```
+
+2. **安装依赖**（会自动触发 `postinstall` 执行 `prisma generate`）：
 
    ```bash
    npm install
    ```
 
-2. **初始化数据库表结构**（会在 `prisma/dev.db` 生成 SQLite 文件）：
+3. **初始化数据库表结构**：
 
    ```bash
    npm run db:push
    ```
 
-3. **（可选）填充种子数据**：
+4. **（可选）填充种子数据**：
 
    ```bash
    npm run db:seed
    ```
 
-4. **启动开发服务器**：
+5. **启动开发服务器**：
 
    ```bash
    npm run dev
@@ -45,17 +51,15 @@
    打开浏览器访问 http://localhost:3000 即可。
 
 > 环境变量见 `.env`（已随仓库提供默认值，本地直接可用）：
-> - `DATABASE_URL="file:./dev.db"` —— SQLite 文件路径
+> - `DATABASE_URL="postgresql://evilwords:evilwords@127.0.0.1:5433/evilwords?schema=public"` —— 宿主侧连接串
 > - `NEXTAUTH_SECRET` / `NEXTAUTH_URL` —— 认证相关；生产环境务必把 `NEXTAUTH_SECRET` 换成 `openssl rand -base64 32` 生成的随机串
 > - `NEXT_PUBLIC_APP_NAME` —— 站点名称（默认 `Evil Words`）
 
+### 数据库说明
 
-
-### SQLite vs PostgreSQL 说明
-
-- 本地开发与 MVP 默认 **SQLite**，无需任何容器，最省事。
-- `prisma/schema.prisma` 中 `provider = "sqlite"`，枚举（如考试类型、复习档位）以 **STRING** 列存储，允许值在 `src/lib/enums.ts` 中定义。
-- 切换到 PostgreSQL 只需修改 `provider` 与 `DATABASE_URL`，但由于两者类型差异（如 SQLite 无原生枚举、布尔、部分类型），建议切换前确认 schema 兼容性并重新 `db push`。
+- `prisma/schema.prisma` 中 `provider = "postgresql"`。考试类型、复习档位等枚举以 **STRING** 列存储，允许值定义在 `src/lib/enums.ts`。
+- 容器内的 `web` 服务通过服务名 `postgres` 访问，无需 `127.0.0.1`。
+- 早期 SQLite 版本的本地数据库文件 `dev.db` 已归档至 `backups/dev-sqlite-20260803.db`（`backups/` 不纳入版本控制），应用不再读取；当前数据以 PostgreSQL 为准。历史数据迁移逻辑保留在 `scripts/migrate-devdb-to-pg.js`（依赖 `better-sqlite3` 以只读方式打开旧库）。
 
 ---
 
@@ -80,9 +84,8 @@
 ```
 .
 ├── prisma/
-│   ├── schema.prisma        # 数据模型（默认 SQLite）
-│   ├── seed/                # 种子脚本
-│   └── dev.db               # 本地 SQLite 文件（git 已跟踪，可删除重建）
+│   ├── schema.prisma        # 数据模型（PostgreSQL）
+│   └── seed/                # 种子脚本
 ├── src/
 │   ├── app/
 │   │   ├── api/             # 后端接口（Route Handlers）
@@ -197,13 +200,13 @@
 A：本项目 Prisma 输出路径为自定义 `node_modules/.prisma/client-new`，请确认 `schema.prisma` 的 `generator.output` 与 `src/lib/prisma.ts` 的导入路径一致，并重新 `npm run db:push` + `prisma generate`。
 
 **Q：打开页面提示数据库相关错误？**
-A：确认已执行 `npm run db:push` 生成 `prisma/dev.db`；若切换过数据库类型（SQLite ↔ PostgreSQL），需重新 push。
+A：确认 PostgreSQL 容器已启动（`docker compose up -d postgres`）且 `.env` 中的 `DATABASE_URL` 指向宿主 `5433` 端口，然后执行 `npm run db:push` 同步表结构。
 
 **Q：查不到某个单词的释义？**
 A：当前查词仅基于本地 `Word` 表数据。若词库/种子未包含该词，lookup 会返回空（外部在线词典代码尚未接线，见上节）。可通过「导入词库 / 添加单词」补充数据。
 
-**Q：想用 PostgreSQL 而不是 SQLite？**
-A：参考「使用 Docker 运行 PostgreSQL（可选）」一节，修改 `provider` 与 `.env` 的 `DATABASE_URL` 后重新 `db:push`。
+**Q：如何从旧的 SQLite 数据迁移到 PostgreSQL？**
+A：`scripts/migrate-devdb-to-pg.js` 保留了一次性迁移逻辑：只读打开旧 SQLite 库，按外键依赖顺序写入 PostgreSQL，保留原 UUID 并对类型做归一化。该脚本依赖 `better-sqlite3`，因此该依赖需保留；运行前需把归档文件 `backups/dev-sqlite-20260803.db` 放回 `prisma/dev.db`。
 
 **Q：导入支持哪些格式？**
 A：JSON 与纯文本行均支持，详见 [`docs/import-json.md`](./docs/import-json.md)。
@@ -220,7 +223,7 @@ A：这是 Next 16 Turbopack 在 Windows + 默认 V8 堆（~2GB）下编译含 `
 ## 开发说明
 
 - 前端：`src/app` 下的 App Router 页面；`src/components` 复用组件（如阅读器 `ArticleReader`）。
-- 状态：`Zustand` 管理局部 UI 状态，`React Query` 管理服务端数据缓存。
+- 状态：页面级状态使用 React 内置 `useState` / `useMemo`，登录态由 `next-auth` 的 `SessionProvider` 提供，服务端数据通过 `fetch` 直接请求 Route Handlers；未引入全局状态库或服务端数据缓存库。
 - 数据库访问统一经 `src/lib/prisma.ts` 导出的单例 `prisma` 客户端。
 - 修改 `prisma/schema.prisma` 后，务必运行 `npm run db:push`（改结构）与 `prisma generate`（改客户端）。
 - 生产构建前将 `.env` 中的 `NEXTAUTH_SECRET` 替换为真实随机串。
