@@ -47,3 +47,5 @@ services:
 
 volumes:
   evilwords_pg:
+    # 固定卷名，避免不同 compose 项目前缀在同一主机上生成多份数据卷
+    name: evilwords
